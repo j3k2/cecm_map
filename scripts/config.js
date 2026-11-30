@@ -6,10 +6,8 @@ const ATHLETICS_API =
 const PARKS_PROPERTIES_API =
   "https://data.cityofnewyork.us/resource/enfh-gkve.geojson";
 
-const GOAT_SEGMENT_API =
-  "https://geoservice.planning.nyc.gov/geoservice/geoservice.svc/Function_3";
-// const GOAT_STRETCH_API = 'https://geoservice.planning.nyc.gov/geoservice/geoservice.svc/Function_3S';
-const GOAT_API_KEY = process.env.GOAT_API_KEY;
+const GEOCLIENT_API = "https://api.nyc.gov/geoclient/v2";
+const GEOCLIENT_API_KEY = process.env.GEOCLIENT_API_KEY;
 
 const OUTPUT_FILENAME = "events-features.geojson";
 const WEEK_FILTER = true;
@@ -59,8 +57,8 @@ module.exports = {
   PARKS_PERMIT_API,
   ATHLETICS_API,
   PARKS_PROPERTIES_API,
-  GOAT_SEGMENT_API,
-  GOAT_API_KEY,
+  GEOCLIENT_API,
+  GEOCLIENT_API_KEY,
   OUTPUT_FILENAME,
   WEEK_FILTER,
   PAGE_SIZE,
@@ -68,5 +66,4 @@ module.exports = {
   applyOffsetMax,
   FALLBACK_DISTRICT,
   fallbackDistrictTypes,
-  boroughCodes,
 };

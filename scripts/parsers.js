@@ -23,6 +23,30 @@ const sportCodes = [
   ["VOLLEYBALL", "VLB"],
 ];
 
+const STREET_TYPES = [
+  "AVENUE",
+  "AVE",
+  "STREET",
+  "ST",
+  "ROAD",
+  "RD",
+  "PLACE",
+  "PL",
+  "BOULEVARD",
+  "BLVD",
+  "DRIVE",
+  "DR",
+  "LANE",
+  "LN",
+  "COURT",
+  "CT",
+  "TERRACE",
+  "TER",
+  "WAY",
+  "PARKWAY",
+  "PKWY",
+];
+
 function parseLocation(locationStr) {
   // Street segments formatted as "X between Y and Z":
   const match = locationStr.match(/^(.+?)\s+between\s+(.+?)\s+and\s+(.+)$/i);
@@ -70,9 +94,19 @@ function normalizeFieldId(n) {
     .toUpperCase();
 }
 
+function removeHouseNumber(street) {
+  const words = street.trim().split(/\s+/);
+  const startsWithNumber = /^\d+$/.test(words[0]);
+  const numberIsStreetName = STREET_TYPES.includes(words[1]?.toUpperCase());
+  return startsWithNumber && !numberIsStreetName
+    ? words.slice(1).join(" ")
+    : street;
+}
+
 module.exports = {
   parseLocation,
   getSportCode,
   parseFacilityText,
   normalizeFieldId,
+  removeHouseNumber,
 };

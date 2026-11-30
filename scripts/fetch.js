@@ -2,8 +2,8 @@ const {
   PARKS_PERMIT_API,
   ATHLETICS_API,
   PARKS_PROPERTIES_API,
-  GOAT_SEGMENT_API,
-  GOAT_API_KEY,
+  GEOCLIENT_API,
+  GEOCLIENT_API_KEY,
   PAGE_SIZE,
   OFFSET_MAX,
   applyOffsetMax,
@@ -16,11 +16,11 @@ const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000];
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function fetchWithRetry(url) {
+async function fetchWithRetry(url, options) {
   for (const delay of [...RETRY_DELAYS_MS, null]) {
     let response;
     try {
-      response = await fetch(url);
+      response = await fetch(url, options);
     } catch (err) {
       if (!(err instanceof TypeError) || delay === null) throw err;
       console.warn(`${err.message}, retrying in ${delay / 1000}s:`, url);
@@ -90,23 +90,36 @@ async function loadReferenceData() {
   };
 }
 
-async function fetchSegment(onStreet, fromStreet, toStreet, boroughCodeStr) {
-  const params = new URLSearchParams({
-    Borough1: boroughCodeStr,
-    OnStreet: onStreet,
-    Borough2: boroughCodeStr,
-    FirstCrossStreet: fromStreet,
-    Borough3: boroughCodeStr,
-    SecondCrossStreet: toStreet,
-    DisplayFormat: "JSON",
-    Key: GOAT_API_KEY,
+async function fetchGeoclient(operation, params) {
+  const url = `${GEOCLIENT_API}/${operation}?${new URLSearchParams(params)}`;
+  const response = await fetchWithRetry(url, {
+    headers: { "Ocp-Apim-Subscription-Key": GEOCLIENT_API_KEY },
   });
-  const response = await fetchWithRetry(
-    `${GOAT_SEGMENT_API}?${params.toString()}`,
-  );
   if (!response.ok)
-    throw new Error(`GOAT Function 3 HTTP error: ${response.status}`);
+    throw new Error(`Geoclient ${operation} HTTP error: ${response.status}`);
   return response.json();
 }
 
-module.exports = { fetchAll, loadReferenceData, fetchSegment };
+async function fetchSegment(onStreet, fromStreet, toStreet, borough) {
+  return fetchGeoclient("blockface", {
+    onStreet,
+    crossStreetOne: fromStreet,
+    crossStreetTwo: toStreet,
+    borough,
+  });
+}
+
+async function fetchIntersection(onStreet, crossStreet, borough) {
+  return fetchGeoclient("intersection", {
+    crossStreetOne: onStreet,
+    crossStreetTwo: crossStreet,
+    borough,
+  });
+}
+
+module.exports = {
+  fetchAll,
+  loadReferenceData,
+  fetchSegment,
+  fetchIntersection,
+};

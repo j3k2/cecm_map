@@ -2,103 +2,106 @@ const fs = require("fs");
 
 const {
   EVENTS_API,
-  GOAT_API_KEY,
+  GEOCLIENT_API_KEY,
   OUTPUT_FILENAME,
   WEEK_FILTER,
   FALLBACK_DISTRICT,
   fallbackDistrictTypes,
-  boroughCodes,
 } = require("./scripts/config");
 const {
   fetchAll,
   loadReferenceData,
   fetchSegment,
+  fetchIntersection,
 } = require("./scripts/fetch");
 const {
   parseLocation,
   getSportCode,
   parseFacilityText,
   normalizeFieldId,
+  removeHouseNumber,
 } = require("./scripts/parsers");
 const { geometryArea } = require("./scripts/geometry");
 
-if (!GOAT_API_KEY) {
+if (!GEOCLIENT_API_KEY) {
   console.error(
-    "GOAT API key must be added to .env file: GOAT_API_KEY: <KEY_VALUE>",
+    "Geoclient API key must be added to .env file: GEOCLIENT_API_KEY=<KEY_VALUE>",
   );
   process.exit(1);
 }
 
-function isValidGoatSegment(segment) {
-  if (!segment) return false;
-  if (segment.out_error_message && segment.out_error_message.trim() !== "")
-    return false;
-  const lat = parseFloat(segment.out_from_latitude);
-  return !Number.isNaN(lat);
+// [longitude, latitude], or null if either is missing:
+function getPoint(latitude, longitude) {
+  const point = [parseFloat(longitude), parseFloat(latitude)];
+  return point.some(Number.isNaN) ? null : point;
 }
 
 async function getSegmentFeature(location_e, borough, event) {
-  const boroughCodeStr = boroughCodes[borough?.toUpperCase()] || "1";
-
   const parsed = parseLocation(location_e);
   if (!parsed) {
     // console.warn('Could not parse location:', location_e);
     return null;
   }
-  const { onStreet, fromStreet, toStreet } = parsed;
+  const onStreet = removeHouseNumber(parsed.onStreet);
+  const { fromStreet, toStreet } = parsed;
+  borough = borough || "Manhattan";
 
   let segment = null;
   try {
-    const segmentResponse = await fetchSegment(
-      onStreet,
-      fromStreet,
-      toStreet,
-      boroughCodeStr,
-    );
-    if (isValidGoatSegment(segmentResponse?.display)) {
-      segment = segmentResponse.display;
-    }
+    segment = (await fetchSegment(onStreet, fromStreet, toStreet, borough))
+      ?.blockface;
   } catch (err) {
     console.error("fetchSegment error for", location_e, err);
   }
+  let from = getPoint(
+    segment?.latitudeOfFromIntersection,
+    segment?.longitudeOfFromIntersection,
+  );
+  let to = getPoint(
+    segment?.latitudeOfToIntersection,
+    segment?.longitudeOfToIntersection,
+  );
 
-  if (!segment) {
-    // console.warn('No data from GOAT for:', location_e);
-    return null;
+  if (!from || !to) {
+    from = await getIntersection(onStreet, fromStreet, borough);
+    to = await getIntersection(onStreet, toStreet, borough);
   }
-
-  return segmentToGeoJSON(segment, event);
-}
-
-function segmentToGeoJSON(segment, event) {
-  const fromLat = parseFloat(segment.out_from_latitude);
-  const fromLon = parseFloat(segment.out_from_longitude);
-  const toLat = parseFloat(segment.out_to_latitude);
-  const toLon = parseFloat(segment.out_to_longitude);
-
-  if ([fromLat, fromLon, toLat, toLon].some(Number.isNaN)) {
+  if (!from || !to) {
     return null;
   }
 
   return {
     type: "Feature",
-    geometry: {
-      type: "LineString",
-      coordinates: [
-        [fromLon, fromLat],
-        [toLon, toLat],
-      ],
-    },
+    geometry: { type: "LineString", coordinates: [from, to] },
     properties: {
-      display_name: `${segment.out_stname1?.trim()} (${segment.out_stname2?.trim()} to ${segment.out_stname3?.trim()})`,
+      display_name: `${onStreet} (${fromStreet} to ${toStreet})`,
       event_id: event.event_id,
       event_name: event.event_name,
-      street: segment.out_stname1?.trim(),
-      from: segment.out_stname2?.trim(),
-      to: segment.out_stname3?.trim(),
-      borough: segment.out_boro_name1?.trim(),
+      street: onStreet,
+      from: fromStreet,
+      to: toStreet,
+      borough,
     },
   };
+}
+
+const fetchedIntersections = new Map();
+
+async function getIntersection(onStreet, crossStreet, borough) {
+  const key = `${borough}|${onStreet}|${crossStreet}`;
+  if (!fetchedIntersections.has(key)) {
+    let point = null;
+    try {
+      const intersection = (
+        await fetchIntersection(onStreet, crossStreet, borough)
+      )?.intersection;
+      point = getPoint(intersection?.latitude, intersection?.longitude);
+    } catch (err) {
+      console.error("fetchIntersection error for", onStreet, crossStreet, err);
+    }
+    fetchedIntersections.set(key, point);
+  }
+  return fetchedIntersections.get(key);
 }
 
 function getPropertyNames(eventProperty) {
