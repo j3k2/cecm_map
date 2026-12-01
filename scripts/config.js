@@ -14,7 +14,7 @@ const WEEK_FILTER = true;
 const PAGE_SIZE = 1000;
 const OFFSET_MAX = 10; // for testing only
 const applyOffsetMax = false; // for testing only
-const FALLBACK_DISTRICT = "police_precinct";
+const FALLBACK_DISTRICT = "community_district";
 
 const boroughCodes = {
   MANHATTAN: "1",

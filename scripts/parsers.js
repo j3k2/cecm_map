@@ -47,6 +47,26 @@ const STREET_TYPES = [
   "PKWY",
 ];
 
+// Words that say what kind of place it is, not which place:
+const TYPE_WORDS = new Set([
+  "park",
+  "playground",
+  "recreation",
+  "center",
+  "ballfield",
+  "ballfields",
+  "ball",
+  "field",
+  "fields",
+  "plaza",
+  "road",
+  "jr",
+  "memorial",
+]);
+// Only ignored when nothing matches with them kept, since they can tell two
+// parks apart:
+const DIRECTION_WORDS = new Set(["north", "south", "east", "west"]);
+
 function parseLocation(locationStr) {
   // Street segments formatted as "X between Y and Z":
   const match = locationStr.match(/^(.+?)\s+between\s+(.+?)\s+and\s+(.+)$/i);
@@ -103,10 +123,37 @@ function removeHouseNumber(street) {
     : street;
 }
 
+function getCleanedName(name, { ignoreDirections = false } = {}) {
+  return name
+    .normalize("NFKD") // splits accented letters into letter + accent mark
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/['‘’`´]/g, "") // removed, not spaced, so the word stays whole
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .split(" ")
+    .filter(Boolean)
+    .filter((w) => !TYPE_WORDS.has(w))
+    .filter((w) => !(ignoreDirections && DIRECTION_WORDS.has(w)))
+    .map((w) => (w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w)) // plural -> singular
+    .join(" ");
+}
+
+// If a park has two names, separated by / or with one in parens, try both:
+function getNameVariants(name) {
+  if (!name) return [];
+  return name.split("/").flatMap((part) => {
+    const inParentheses = [...part.matchAll(/\(([^)]*)\)/g)].map((m) => m[1]);
+    const withoutParentheses = part.replace(/\([^)]*\)/g, "");
+    return [part, ...inParentheses, withoutParentheses];
+  });
+}
+
 module.exports = {
   parseLocation,
   getSportCode,
   parseFacilityText,
   normalizeFieldId,
   removeHouseNumber,
+  getCleanedName,
+  getNameVariants,
 };

@@ -20,6 +20,8 @@ const {
   parseFacilityText,
   normalizeFieldId,
   removeHouseNumber,
+  getCleanedName,
+  getNameVariants,
 } = require("./scripts/parsers");
 const { geometryArea } = require("./scripts/geometry");
 
@@ -28,6 +30,33 @@ if (!GEOCLIENT_API_KEY) {
     "Geoclient API key must be added to .env file: GEOCLIENT_API_KEY=<KEY_VALUE>",
   );
   process.exit(1);
+}
+
+const BOROUGH_LETTERS = {
+  MANHATTAN: "M",
+  BRONX: "X",
+  BROOKLYN: "B",
+  QUEENS: "Q",
+  "STATEN ISLAND": "R",
+};
+
+const fetchedIntersections = new Map();
+
+async function getIntersection(onStreet, crossStreet, borough) {
+  const key = `${borough}|${onStreet}|${crossStreet}`;
+  if (!fetchedIntersections.has(key)) {
+    let point = null;
+    try {
+      const intersection = (
+        await fetchIntersection(onStreet, crossStreet, borough)
+      )?.intersection;
+      point = getPoint(intersection?.latitude, intersection?.longitude);
+    } catch (err) {
+      console.error("fetchIntersection error for", onStreet, crossStreet, err);
+    }
+    fetchedIntersections.set(key, point);
+  }
+  return fetchedIntersections.get(key);
 }
 
 // [longitude, latitude], or null if either is missing:
@@ -85,25 +114,6 @@ async function getSegmentFeature(location_e, borough, event) {
   };
 }
 
-const fetchedIntersections = new Map();
-
-async function getIntersection(onStreet, crossStreet, borough) {
-  const key = `${borough}|${onStreet}|${crossStreet}`;
-  if (!fetchedIntersections.has(key)) {
-    let point = null;
-    try {
-      const intersection = (
-        await fetchIntersection(onStreet, crossStreet, borough)
-      )?.intersection;
-      point = getPoint(intersection?.latitude, intersection?.longitude);
-    } catch (err) {
-      console.error("fetchIntersection error for", onStreet, crossStreet, err);
-    }
-    fetchedIntersections.set(key, point);
-  }
-  return fetchedIntersections.get(key);
-}
-
 function getPropertyNames(eventProperty) {
   const propertyNames = [
     eventProperty,
@@ -116,7 +126,7 @@ function getPropertyNames(eventProperty) {
   return [...new Set(propertyNames)];
 }
 
-function getGispropnumsForProperty(eventProperty, parksPropertiesData) {
+function getParkIdsForProperty(eventProperty, parksPropertiesData) {
   const candidates = getPropertyNames(eventProperty);
 
   return parksPropertiesData
@@ -130,78 +140,132 @@ function getGispropnumsForProperty(eventProperty, parksPropertiesData) {
     .map((property) => property.properties.gispropnum);
 }
 
-function nameSimilarity(signname, candidates) {
-  // Lower is more similar:
-  if (candidates.some((c) => signname === c)) return 0;
-  if (candidates.some((c) => signname.startsWith(c))) return 1;
-  if (candidates.some((c) => signname.includes(c))) return 2;
-  return null;
-}
+function getPotentialParkIds(
+  features,
+  parkName,
+  nameFields,
+  { ignoreDirections = false, partial = false } = {},
+) {
+  const clean = (name) => getCleanedName(name, { ignoreDirections });
+  const locationNames = getNameVariants(parkName).map(clean).filter(Boolean);
 
-function getParksProperty(eventProperty, parksPropertiesData) {
-  const candidates = getPropertyNames(eventProperty);
-  const matches = parksPropertiesData
-    .map((f) => ({ f, signname: f.properties.signname?.trim().toLowerCase() }))
-    .filter(
-      (m) => m.signname && nameSimilarity(m.signname, candidates) !== null,
-    )
-    .sort(
-      (a, b) =>
-        nameSimilarity(a.signname, candidates) -
-          nameSimilarity(b.signname, candidates) ||
-        a.signname.length - b.signname.length,
+  const matches = features.filter((feature) => {
+    const featureNames = nameFields
+      .flatMap((field) => getNameVariants(feature.properties[field]))
+      .map(clean)
+      .filter(Boolean);
+    return featureNames.some((featureName) =>
+      locationNames.some((locationName) =>
+        partial
+          ? ` ${featureName} `.includes(` ${locationName} `) // whole words only
+          : featureName === locationName,
+      ),
     );
-  if (matches.length === 0) return null;
-
-  const park = matches[0].f;
-  return {
-    type: "Feature",
-    geometry: park.geometry,
-    properties: {
-      system: `park:${park.properties.gispropnum}`,
-      gispropnum: park.properties.gispropnum,
-      display_name: park.properties.signname,
-      approximate: true,
-    },
-  };
+  });
+  return [...new Set(matches.map((f) => f.properties.gispropnum))];
 }
 
-function getParkByName(parkName, parksPermitAreasData, parksPropertiesData) {
-  // Try parksPermitAreasData by exact name:
-  const name = parkName.trim().toLowerCase();
-  const permitAreaPark = parksPermitAreasData.find(
+function findParkId(parkName, boroughLetter, features, nameFields) {
+  const candidates = features.filter(
     (f) =>
-      f.properties.areatype === "Whole Park" &&
-      f.properties.propertyname?.trim().toLowerCase() === name,
+      f.properties.areatype !== "Road" &&
+      (!boroughLetter || f.properties.borough === boroughLetter),
   );
-  if (permitAreaPark) {
+  const wholeParks = candidates.filter(
+    (f) => f.properties.areatype === "Whole Park",
+  );
+
+  // Strictest first; stop at the first that finds any park:
+  let ids = getPotentialParkIds(wholeParks, parkName, ["propertyname"]);
+  if (ids.length === 0)
+    ids = getPotentialParkIds(candidates, parkName, nameFields);
+  if (ids.length === 0)
+    ids = getPotentialParkIds(candidates, parkName, nameFields, {
+      ignoreDirections: true,
+    });
+  if (ids.length === 0)
+    ids = getPotentialParkIds(candidates, parkName, nameFields, {
+      ignoreDirections: true,
+      partial: true,
+    });
+
+  // More than one park means the name is ambiguous, so don't guess:
+  return ids.length === 1 ? ids[0] : null;
+}
+
+function getParkByName(
+  parkName,
+  borough,
+  parksPermitAreasData,
+  parksPropertiesData,
+) {
+  const boroughLetter = BOROUGH_LETTERS[borough?.toUpperCase()];
+  const parkId =
+    findParkId(parkName, boroughLetter, parksPermitAreasData, [
+      "propertyname",
+      "name",
+    ]) ||
+    findParkId(parkName, boroughLetter, parksPropertiesData, ["signname"]);
+  if (!parkId) return null;
+
+  const permitAreas = parksPermitAreasData.filter(
+    (f) => f.properties.gispropnum === parkId,
+  );
+  const property = parksPropertiesData.find(
+    (f) => f.properties.gispropnum === parkId,
+  );
+  const wholePark = permitAreas.find(
+    (f) => f.properties.areatype === "Whole Park",
+  );
+
+  // Use the most complete shape the park has:
+  if (wholePark) {
     return {
       type: "Feature",
-      geometry: permitAreaPark.geometry,
+      geometry: wholePark.geometry,
       properties: {
-        ...permitAreaPark.properties,
-        display_name: permitAreaPark.properties.propertyname,
+        ...wholePark.properties,
+        display_name: wholePark.properties.propertyname,
         approximate: true,
       },
     };
   }
-  // Then try parksPropertiesData by most similar name:
-  return getParksProperty(parkName, parksPropertiesData);
+  if (property) {
+    return {
+      type: "Feature",
+      geometry: property.geometry,
+      properties: {
+        system: `park:${parkId}`,
+        gispropnum: parkId,
+        display_name: property.properties.signname,
+        approximate: true,
+      },
+    };
+  }
+  if (permitAreas.length > 0) {
+    return {
+      type: "Feature",
+      geometry: permitAreas[0].geometry,
+      properties: {
+        ...permitAreas[0].properties,
+        display_name: permitAreas[0].properties.propertyname,
+        approximate: true,
+      },
+    };
+  }
+  return null;
 }
 
-function getFacility(
+function getFacilityByName(
   eventProperty,
   eventFacility,
   athleticFacilitiesData,
   parksPropertiesData,
 ) {
   // For athletic facility lookup:
-  // Get gispropnums matching the property name in the location string.
-  const gispropnums = getGispropnumsForProperty(
-    eventProperty,
-    parksPropertiesData,
-  );
-  if (gispropnums.length === 0) return null;
+  // Get park ids matching the property name in the location string.
+  const parkIds = getParkIdsForProperty(eventProperty, parksPropertiesData);
+  if (parkIds.length === 0) return null;
 
   // Parse location string into sport code and field number.
   const parsedFacility = parseFacilityText(eventFacility);
@@ -210,9 +274,9 @@ function getFacility(
   if (!code) return null;
   const fieldId = parsedFacility.fieldId;
 
-  // Filter Athletic Facilities by that gispropnum
+  // Filter Athletic Facilities by those park ids
   const candidates = athleticFacilitiesData.filter((facility) =>
-    gispropnums.includes(facility.properties.gispropnum),
+    parkIds.includes(facility.properties.gispropnum),
   );
 
   // Match the specific field by sport code and field number.
@@ -253,14 +317,19 @@ async function getFeatureByName(
     const [property, facility] = location.split(":").map((s) => s.trim());
     // Look for facility match:
     const feature =
-      getFacility(
+      getFacilityByName(
         property,
         facility,
         athleticFacilitiesData,
         parksPropertiesData,
       ) ||
       // If facility match not found, look for park match:
-      getParkByName(property, parksPermitAreasData, parksPropertiesData);
+      getParkByName(
+        property,
+        borough,
+        parksPermitAreasData,
+        parksPropertiesData,
+      );
     // if (!feature) console.warn('Could not match to facility', location)
     return feature;
   }
@@ -269,7 +338,12 @@ async function getFeatureByName(
   if (street || parseLocation(location)) return street;
 
   // If no ':' and not street segment, try park by name:
-  return getParkByName(location, parksPermitAreasData, parksPropertiesData);
+  return getParkByName(
+    location,
+    borough,
+    parksPermitAreasData,
+    parksPropertiesData,
+  );
 }
 
 function getFeatureByCemsid(cemsid, parksPermitAreasData) {
@@ -285,7 +359,7 @@ function getFeatureByCemsid(cemsid, parksPermitAreasData) {
   return cemsMatch;
 }
 
-function getFeaturesFromDistrict(event, fallbackDistricts) {
+function getFeaturesByDistrict(event, fallbackDistricts) {
   const area = fallbackDistrictTypes[FALLBACK_DISTRICT];
   return area.getIds(event).flatMap((id) => {
     const polygon = fallbackDistricts.find(
@@ -311,7 +385,6 @@ async function getFeaturesFromEvent(
   parksPermitAreasData,
   athleticFacilitiesData,
   parksPropertiesData,
-  fallbackDistricts,
 ) {
   // Get all cemsids and location names:
   const cemsids = String(event.cemsid || "")
@@ -353,19 +426,16 @@ async function getFeaturesFromEvent(
 
   // Prioritize more precise match:
   const uniqueMatch = deduped.filter((f, i) => {
-    const gispropnum = f.properties.gispropnum;
-    if (!f.properties.approximate || !gispropnum) return true;
+    const parkId = f.properties.gispropnum;
+    if (!f.properties.approximate || !parkId) return true;
     return !deduped.some(
       (o, j) =>
-        o.properties.gispropnum === gispropnum &&
+        o.properties.gispropnum === parkId &&
         (!o.properties.approximate || j < i),
     );
   });
 
-  if (uniqueMatch.length > 0) return uniqueMatch;
-
-  // Fallback to district if no match found:
-  return getFeaturesFromDistrict(event, fallbackDistricts);
+  return uniqueMatch;
 }
 
 function writeGeoJSON(featureCollection) {
@@ -410,28 +480,27 @@ async function processEvents() {
   let unmatchedCount = 0;
 
   for (const event of events) {
-    const matches = await getFeaturesFromEvent(
+    let matches = await getFeaturesFromEvent(
       event,
       parksPermitAreasData,
       athleticFacilitiesData,
       parksPropertiesData,
-      fallbackDistricts,
     );
 
-    if (matches.length === 0) {
-      unmatchedCount++;
-    } else if (matches.every((f) => f.properties.approximate)) {
-      if (
-        matches.every((f) =>
-          f.properties.system?.startsWith(`${FALLBACK_DISTRICT}:`),
-        )
-      ) {
-        approximateDistrictCount++;
-      } else {
+    if (matches.length > 0) {
+      if (matches.every((f) => f.properties.approximate)) {
         approximateParkCount++;
+      } else {
+        matchedCount++;
       }
     } else {
-      matchedCount++;
+      // Fallback to district if no match found:
+      matches = getFeaturesByDistrict(event, fallbackDistricts);
+      if (matches.length > 0) {
+        approximateDistrictCount++;
+      } else {
+        unmatchedCount++;
+      }
     }
 
     // If approximate match used, save name to a separate field:
