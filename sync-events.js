@@ -15,7 +15,7 @@ const {
   fetchIntersection,
 } = require("./scripts/fetch");
 const {
-  parseLocation,
+  parseStreetSegment,
   getSportCode,
   parseFacilityText,
   normalizeFieldId,
@@ -65,22 +65,13 @@ function getPoint(latitude, longitude) {
   return point.some(Number.isNaN) ? null : point;
 }
 
-async function getSegmentFeature(location_e, borough, event) {
-  const parsed = parseLocation(location_e);
-  if (!parsed) {
-    // console.warn('Could not parse location:', location_e);
-    return null;
-  }
-  const onStreet = removeHouseNumber(parsed.onStreet);
-  const { fromStreet, toStreet } = parsed;
-  borough = borough || "Manhattan";
-
+async function getSegmentCoordinates(onStreet, fromStreet, toStreet, borough) {
   let segment = null;
   try {
     segment = (await fetchSegment(onStreet, fromStreet, toStreet, borough))
       ?.blockface;
   } catch (err) {
-    console.error("fetchSegment error for", location_e, err);
+    console.error("fetchSegment error for", onStreet, err);
   }
   let from = getPoint(
     segment?.latitudeOfFromIntersection,
@@ -95,23 +86,47 @@ async function getSegmentFeature(location_e, borough, event) {
     from = await getIntersection(onStreet, fromStreet, borough);
     to = await getIntersection(onStreet, toStreet, borough);
   }
-  if (!from || !to) {
-    return null;
-  }
+  return from && to ? [from, to] : null;
+}
 
-  return {
-    type: "Feature",
-    geometry: { type: "LineString", coordinates: [from, to] },
-    properties: {
-      display_name: `${onStreet} (${fromStreet} to ${toStreet})`,
-      event_id: event.event_id,
-      event_name: event.event_name,
-      street: onStreet,
-      from: fromStreet,
-      to: toStreet,
+async function getSegmentFeature(
+  { onStreet: street, fromStreet, toStreet },
+  borough,
+  event,
+) {
+  borough = borough || "Manhattan";
+
+  // The street name can have a label in front of it, so if the whole name
+  // fails, drop words from the front until it matches a street name:
+  const words = removeHouseNumber(street).split(" ");
+  for (let i = 0; i < words.length; i++) {
+    const onStreet = words.slice(i).join(" ");
+    if (i > 0 && !(await getIntersection(onStreet, fromStreet, borough)))
+      continue;
+
+    const coordinates = await getSegmentCoordinates(
+      onStreet,
+      fromStreet,
+      toStreet,
       borough,
-    },
-  };
+    );
+    if (coordinates) {
+      return {
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: coordinates },
+        properties: {
+          display_name: `${onStreet} (${fromStreet} to ${toStreet})`,
+          event_id: event.event_id,
+          event_name: event.event_name,
+          street: onStreet,
+          from: fromStreet,
+          to: toStreet,
+          borough,
+        },
+      };
+    }
+  }
+  return null;
 }
 
 function getPropertyNames(eventProperty) {
@@ -315,6 +330,12 @@ async function getFeatureByName(
 
   if (location.includes(":")) {
     const [property, facility] = location.split(":").map((s) => s.trim());
+    // A street written after the colon is more precise than the park:
+    const segment = parseStreetSegment(facility);
+    if (segment) {
+      const street = await getSegmentFeature(segment, borough, event);
+      if (street) return street;
+    }
     // Look for facility match:
     const feature =
       getFacilityByName(
@@ -334,8 +355,8 @@ async function getFeatureByName(
     return feature;
   }
 
-  const street = await getSegmentFeature(location, borough, event);
-  if (street || parseLocation(location)) return street;
+  const segment = parseStreetSegment(location);
+  if (segment) return getSegmentFeature(segment, borough, event);
 
   // If no ':' and not street segment, try park by name:
   return getParkByName(

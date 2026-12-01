@@ -62,12 +62,15 @@ const TYPE_WORDS = new Set([
   "road",
   "jr",
   "memorial",
+  "jop",
 ]);
+// Different names for the same kind of school:
+const SCHOOL_TYPES = new Set(["jhs", "is", "ms"]);
 // Only ignored when nothing matches with them kept, since they can tell two
 // parks apart:
 const DIRECTION_WORDS = new Set(["north", "south", "east", "west"]);
 
-function parseLocation(locationStr) {
+function parseStreetSegment(locationStr) {
   // Street segments formatted as "X between Y and Z":
   const match = locationStr.match(/^(.+?)\s+between\s+(.+?)\s+and\s+(.+)$/i);
   if (!match) return null;
@@ -128,10 +131,11 @@ function getCleanedName(name, { ignoreDirections = false } = {}) {
     .normalize("NFKD") // splits accented letters into letter + accent mark
     .replace(/\p{M}/gu, "")
     .toLowerCase()
-    .replace(/['‘’`´]/g, "") // removed, not spaced, so the word stays whole
+    .replace(/['‘’`´.]/g, "") // removed, not spaced, so the word stays whole
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .split(" ")
     .filter(Boolean)
+    .map((w) => (SCHOOL_TYPES.has(w) ? "ms" : w))
     .filter((w) => !TYPE_WORDS.has(w))
     .filter((w) => !(ignoreDirections && DIRECTION_WORDS.has(w)))
     .map((w) => (w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w)) // plural -> singular
@@ -149,7 +153,7 @@ function getNameVariants(name) {
 }
 
 module.exports = {
-  parseLocation,
+  parseStreetSegment,
   getSportCode,
   parseFacilityText,
   normalizeFieldId,
